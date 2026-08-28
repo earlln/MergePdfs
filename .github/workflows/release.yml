@@ -3,12 +3,13 @@ name: release
 on:
   push:
     tags: ["v*"]
+    branches: [main, master, "claude/**"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "릴리스 태그 (예: v1.0.0)"
-        required: true
-        default: "v1.0.0"
+        description: "릴리스 태그 (예: v1.0.0). 비우면 mergepdfs/__init__.py 의 버전을 사용"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -29,6 +30,12 @@ jobs:
       - name: Build MergePdfs.exe
         run: pyinstaller --noconfirm --onefile --windowed --name MergePdfs MergePdfs.py
 
+      - name: Smoke test the build
+        shell: pwsh
+        run: |
+          if (-not (Test-Path dist/MergePdfs.exe)) { throw "빌드 결과물이 없습니다." }
+          Get-Item dist/MergePdfs.exe | Format-List Name, Length
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
@@ -39,14 +46,31 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false
-          $tag = if ($env:GITHUB_REF -like 'refs/tags/*') { $env:GITHUB_REF -replace '^refs/tags/', '' } else { '${{ inputs.tag }}' }
+
+          $isTagPush = $env:GITHUB_REF -like 'refs/tags/*'
+          if ($isTagPush) {
+            $tag = $env:GITHUB_REF -replace '^refs/tags/', ''
+          } elseif ($env:INPUT_TAG) {
+            $tag = $env:INPUT_TAG
+          } else {
+            $version = python -c "import mergepdfs; print(mergepdfs.VERSION)"
+            $tag = "v$version"
+          }
+          Write-Host "release tag: $tag"
+
           gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
+          $exists = ($LASTEXITCODE -eq 0)
+
+          if (-not $exists) {
+            gh release create $tag dist/MergePdfs.exe --title "MergePdfs $tag" --notes-file RELEASE_NOTES.md --target $env:GITHUB_SHA
+          } elseif ($isTagPush -or $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
             gh release upload $tag dist/MergePdfs.exe --clobber
           } else {
-            gh release create $tag dist/MergePdfs.exe --title "MergePdfs $tag" --notes-file RELEASE_NOTES.md --target $env:GITHUB_SHA
+            Write-Host "$tag 릴리스가 이미 있어 실행 파일을 다시 올리지 않습니다."
+            exit 0
           }
           if ($LASTEXITCODE -ne 0) { exit 1 }
